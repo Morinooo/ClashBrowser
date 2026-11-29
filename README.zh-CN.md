@@ -91,7 +91,12 @@ ClashBrowser **不内置**任何订阅、节点或代理服务，你需要自备
 
 ## 软件截图
 
-仓库暂未收录截图，也不使用任何伪造图片。计划中的截图与贡献方式见 [docs/screenshots/README.md](docs/screenshots/README.md)。
+以下截图来自实际发布的应用，不是效果图或伪造图片。拍摄规范与补充方式见
+[docs/screenshots/README.md](docs/screenshots/README.md)。
+
+| 首页 | 代理面板 | 工具箱 | 更多设置 |
+|---|---|---|---|
+| <img src="docs/screenshots/home.png" width="220" alt="首页"> | <img src="docs/screenshots/proxy-panel.png" width="220" alt="代理面板"> | <img src="docs/screenshots/toolbox.png" width="220" alt="工具箱"> | <img src="docs/screenshots/more-settings.jpg" width="220" alt="更多设置"> |
 
 ## 技术栈
 
@@ -267,7 +272,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 - 固定内核 / Geo 数据版本并在构建时校验
 - 配置 release 签名与可复现的发布流程
-- 补充截图与演示视频
+- 补充更多截图（浏览/节点/深色模式）与演示视频
 - 视需求增加其它 ABI
 
 ## 隐私说明

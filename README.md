@@ -93,7 +93,13 @@ The idea is simple: put the Clash configuration centre *inside* the browser, and
 
 ## Screenshots
 
-Screenshots are not committed yet — no fabricated images are used in this repository. See [docs/screenshots/README.md](docs/screenshots/README.md) for the planned shots and how to contribute them.
+Real captures from the released app — no mock-ups or fabricated images. See
+[docs/screenshots/README.md](docs/screenshots/README.md) for capture rules and how
+to add more.
+
+| Home | Proxy centre | Toolbox | More settings |
+|---|---|---|---|
+| <img src="docs/screenshots/home.png" width="220" alt="Home page"> | <img src="docs/screenshots/proxy-panel.png" width="220" alt="Proxy centre"> | <img src="docs/screenshots/toolbox.png" width="220" alt="Toolbox"> | <img src="docs/screenshots/more-settings.jpg" width="220" alt="More settings"> |
 
 ## Tech stack
 
@@ -270,7 +276,7 @@ These are intended directions, not promises:
 
 - Pin core/Geo data versions and verify checksums during the build
 - Release signing setup and a reproducible release workflow
-- Screenshots and short demo recordings
+- More screenshots (browsing, nodes, dark mode) and short demo recordings
 - Additional ABI support (if there is demand)
 
 ## Privacy
