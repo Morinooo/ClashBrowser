@@ -927,17 +927,25 @@ private fun BrowserScreen(
             return@LaunchedEffect
         }
         if (ProxyManager.isProxyEnabled()) {
-            val ok = ProxyManager.start()
+            // 统一走恢复入口：健康则复用，不健康才启动（内部已含配置自愈与有限重试）
+            val ok = ProxyManager.recoverIfNeeded("cold-start")
             val pr = if (ok) WebViewProxyHelper.applyProxy(context) else false
-            if (ok && pr) {
-                proxyReady = true
-            } else {
-                // 冷启动失败：回滚启用态，避免开关显示开而实际直连
-                if (ok) ProxyManager.shutdown()
-                ProxyManager.setProxyEnabled(false)
-                proxyEnabled = false
-                proxyReady = false
-                Toast.makeText(context, "内核启动失败，已切换为直连", Toast.LENGTH_SHORT).show()
+            when {
+                ok && pr -> proxyReady = true
+                ok && !WebViewProxyHelper.isSupported() -> {
+                    // WebView 不支持局部代理属于能力缺失，回滚为直连是正确语义
+                    ProxyManager.shutdown()
+                    ProxyManager.setProxyEnabled(false)
+                    proxyEnabled = false
+                    proxyReady = false
+                    Toast.makeText(context, "当前 WebView 不支持局部代理，已切换为直连", Toast.LENGTH_LONG).show()
+                }
+                else -> {
+                    // 瞬时失败不擅自关闭用户代理：保留开关意图，交由前台恢复继续重试，并给出具体原因
+                    proxyReady = false
+                    proxyEnabled = ProxyManager.isProxyEnabled()
+                    Toast.makeText(context, "代理未就绪：${ProxyManager.errorSummary()}", Toast.LENGTH_LONG).show()
+                }
             }
         } else {
             proxyReady = false
@@ -970,22 +978,38 @@ private fun BrowserScreen(
                     // 回前台：恢复网页定时器与渲染
                     current?.webView?.resumeTimers()
                     current?.webView?.onResume()
-                    if (bootDone && !safeMode && ProxyManager.isProxyEnabled() &&
-                        ProxyManager.state.value != CoreState.RUNNING
-                    ) {
+                    // 哨兵被系统回收后 onTaskRemoved 不会再触发，回到前台时重新武装
+                    if (!CoreKeeperService.isAlive) {
+                        runCatching { context.startService(Intent(context, CoreKeeperService::class.java)) }
+                    }
+                    if (bootDone && !safeMode && ProxyManager.isProxyEnabled()) {
                         scope.launch {
-                            val ok = ProxyManager.start()
-                            val pr = if (ok) WebViewProxyHelper.applyProxy(context) else false
-                            if (ok && pr) {
-                                proxyReady = true
+                            // 冷启动/面板操作可能正在启动内核：不要并发干预，也不要误报失败
+                            if (ProxyManager.isBusy()) return@launch
+                            val runningHealthy = ProxyManager.state.value == CoreState.RUNNING &&
+                                ProxyManager.healthCheck() == CoreHealth.HEALTHY
+                            if (runningHealthy) {
+                                // 已运行且健康：只做幂等的代理重下发，绝不重启内核
+                                if (!proxyReady) proxyReady = WebViewProxyHelper.applyProxy(context)
+                                proxyEnabled = true
                             } else {
-                                if (ok) ProxyManager.shutdown()
-                                ProxyManager.setProxyEnabled(false)
-                                proxyEnabled = false
-                                proxyReady = false
-                                Toast.makeText(context, "内核启动失败，已切换为直连", Toast.LENGTH_SHORT).show()
+                                // 不健康（进程死亡/接口无响应）：走单飞、有限次数的恢复流程
+                                val ok = ProxyManager.recoverIfNeeded("foreground")
+                                proxyReady = if (ok) WebViewProxyHelper.applyProxy(context) else false
+                                proxyEnabled = ProxyManager.isProxyEnabled()
+                                if (!ok) {
+                                    Toast.makeText(
+                                        context,
+                                        "代理恢复失败：${ProxyManager.errorSummary()}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
                             }
                         }
+                    } else if (!ProxyManager.isProxyEnabled()) {
+                        // 用户已关闭代理：不启动、不恢复，仅同步 UI
+                        proxyReady = false
+                        proxyEnabled = false
                     }
                 }
                 Lifecycle.Event.ON_STOP -> {

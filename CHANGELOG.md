@@ -17,6 +17,52 @@ installed apps can always upgrade; only `versionName` / tags were reorganized.
 1.7.0→1.14.0. GitHub releases were retagged accordingly (v1.13.0 / v1.13.1 /
 v1.13.2 / v1.14.0); older history never had published releases.
 
+## [1.16.5] — versionCode 29
+
+### Fixed
+- Root cause of "core breaks after the app sits in the background and another
+  proxy/VPN app is launched, and only a full cold start recovers":
+  **`CoreKeeperService.onDestroy()` performed destructive teardown.** Android 8+
+  stops ordinary background services a few minutes after the app goes to the
+  background (documented background execution limits) and calls `onDestroy()`;
+  the old code then ran `ProxyManager.shutdown(wipeRuntime = true)`, which killed
+  a healthy core **and deleted the runtime `config.yaml` / backup**. Because the
+  plaintext config is only restored by the one-shot `ProxyManager.init()`,
+  returning to the foreground made `start()` launch the kernel without a usable
+  config — no controller port, no secret, no mixed port — so it failed and the
+  app stayed broken until a new process re-ran `init()` and decrypted
+  `config.enc` (i.e. a cold start). Introduced in v1.16.1 by the at-rest
+  encryption change; unrelated to v1.16.2's port work, which is why that attempt
+  could not help.
+  - `onDestroy()` of the keeper service no longer kills the core or deletes the
+    config; only `onTaskRemoved()` (user swipes the task away) does the
+    destructive cleanup.
+- Runtime config self-healing: `ProxyManager.ensureRuntimeConfig()` runs before
+  every kernel start and restores the config from backup → encrypted master →
+  built-in default (then re-applies the session ports/secret). Losing the
+  plaintext config no longer requires a cold start.
+- Health checks now combine process liveness, config presence and controller
+  response (two short probes). A single failed probe no longer causes a healthy
+  core to be killed; only a dead process or repeated API failure triggers a
+  restart.
+- Local controller traffic now uses dedicated OkHttp clients pinned to
+  `Proxy.NO_PROXY` with short timeouts, so system proxy settings (or a VPN that
+  advertises a proxy) cannot affect loopback health checks.
+- Foreground recovery is single-flight, capped at 2 attempts with bounded
+  backoff, aborts when the user turns the proxy off, and no longer silently
+  disables the user's proxy preference on transient failures. Error messages are
+  specific (process exit code / controller timeout / config failure).
+
+### Added
+- `CoreEventLog`: a small rolling local log (<=64 KB) recording service
+  lifecycle, core spawn/exit code, config restoration and recovery attempts, so
+  field issues survive process death. Offline only; no telemetry.
+- The keeper service is re-armed on foreground resume when the system has
+  stopped it, preserving "swipe task → kill core" behavior.
+- Unit tests for the recovery policy (`CoreRecoveryPolicyTest`): health
+  evaluation matrix, config-source priority, bounded backoff/retry, and error
+  summary selection.
+
 ## [1.16.4] — versionCode 28
 
 ### Fixed

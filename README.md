@@ -226,7 +226,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## Current status
 
-Version **1.16.4** (`versionCode 28`), actively developed. Version names follow
+Version **1.16.5** (`versionCode 29`), actively developed. Version names follow
 semver (feature = minor, fix = patch); see CHANGELOG for the old→new map.
 
 | Area | Status |
@@ -253,6 +253,7 @@ semver (feature = minor, fix = patch); see CHANGELOG for the old→new map.
 - **Site permission management is not implemented.**
 - **Ad blocking is a small built-in host list** plus user-marked domains; it is not a rule-subscription engine and cannot be toggled.
 - **DRM playback depends on the system WebView provider and Widevine availability.** On devices without a usable CDM, the app falls back to non-encrypted streams after a 4-second EME probe timeout.
+- **The kernel is a child process and the OS may stop the keeper service on its own** (documented background execution limits). The app no longer treats that as an exit: on return it re-validates the core and recovers it without a cold start. If the keeper was stopped, the "swipe task kills the core" cleanup may be skipped for that session and the orphan core is removed on the next launch.
 - **A working system WebView is required.** If Android System WebView is missing,
   disabled, or crashes on this device, pages cannot be rendered: the app now shows
   an actionable error page instead of crashing, and "safe mode" skips the WebView

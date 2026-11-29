@@ -70,6 +70,13 @@ object WebViewProxyHelper {
         }
     }
 
+    /**
+     * 当前 WebView 是否支持局部代理覆盖。
+     * 这是"能力问题"（不支持时无论怎么重试都不会成功），调用方可据此决定是否回滚为直连；
+     * 与"瞬时失败"（网络/时序原因）区分开，避免把用户代理开关误关掉。
+     */
+    fun isSupported(): Boolean = isProxyOverrideSupported()
+
     private fun isProxyOverrideSupported(): Boolean = runCatching {
         WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
     }.getOrDefault(false)

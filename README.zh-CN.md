@@ -224,7 +224,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## 当前开发状态
 
-版本 **1.16.4**（`versionCode 28`），持续开发中。版本名遵循 semver（新增功能=次版本、修复=修订号），旧号对照见 CHANGELOG。
+版本 **1.16.5**（`versionCode 29`），持续开发中。版本名遵循 semver（新增功能=次版本、修复=修订号），旧号对照见 CHANGELOG。
 
 | 模块 | 状态 |
 |---|---|
@@ -250,6 +250,9 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - **未实现站点权限管理。**
 - **广告拦截是内置小型域名表** + 用户标记，不是规则订阅引擎，也没有开关。
 - **DRM 播放依赖系统 WebView 与 Widevine**；无可用的 CDM 时，EME 探测 4 秒超时后回退非加密流。
+- **内核是子进程，系统可能自行停止哨兵服务**（Android 后台执行限制）。应用不再把它当成"用户退出"：
+  回到前台会重新校验内核并在需要时自动恢复，无需冷启动；若哨兵已被停，该次会话"划掉任务杀内核"
+  的清理可能被跳过，残留内核会在下次启动时清理。
 - **需要可用的系统 WebView**：若 Android System WebView 缺失、被停用或在本机崩溃，网页无法渲染；
   应用现在会显示可操作的错误说明页而不是闪退，"安全模式"会跳过 WebView 代理设置，至少可直连上网。
 - **只有当 WebView 提供方支持 `ProxyController` 时代理才生效**，否则静默降级为直连。

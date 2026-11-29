@@ -1051,7 +1051,7 @@ fun ToolboxSheet(
                     Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())
                 ) {
                     Text("ClashBrowser", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    Text("v1.16.4 · 轻量无广告代理浏览器", fontSize = 12.sp, color = Color.Gray)
+                    Text("v1.16.5 · 轻量无广告代理浏览器", fontSize = 12.sp, color = Color.Gray)
                     Text("Made by Morin with Qwen.", fontSize = 11.sp, color = Color.Gray)
                     Spacer(Modifier.height(16.dp))
 
@@ -1074,7 +1074,17 @@ fun ToolboxSheet(
                     )
                     Spacer(Modifier.height(6.dp))
                     ChangelogBlock(
-                        "v1.16.4（当前）",
+                        "v1.16.5（当前）",
+                        "修复「切后台后再开外部代理软件，回来内核异常、必须冷启动」的根因：系统回收后台服务时不再误杀内核、删除运行配置；" +
+                            "新增运行期配置自愈（备份/加密主副本/默认配置按序恢复），前台恢复不再依赖冷启动；" +
+                            "新增综合健康检查（进程存活 + 配置存在 + 控制接口可响应），连续探测失败才重启，不再因一次探测失败误杀正常内核；" +
+                            "本地控制接口强制直连（NO_PROXY），不受系统代理/外部 VPN 代理配置影响；" +
+                            "前台恢复单飞、有限次数、尊重代理开关，失败保留用户代理意图并给出具体原因；" +
+                            "新增内核生命周期事件日志（本地滚动保存，含退出码、配置自愈、恢复尝试），便于排查。"
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    ChangelogBlock(
+                        "v1.16.4",
                         "修复输入网址回车即闪退的根因：页面预注入脚本的来源规则此前写成了非法的 " +
                             "\"http://*\" / \"https://*\"，WebView 150（Chromium 新版）严格校验后会抛 " +
                             "IllegalArgumentException；改用合法规则（全来源 *），并在注入脚本内部按 " +

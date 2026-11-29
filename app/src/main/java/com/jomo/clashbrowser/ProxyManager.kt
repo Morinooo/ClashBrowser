@@ -22,8 +22,12 @@ import org.json.JSONObject
 import org.yaml.snakeyaml.Yaml
 import java.io.File
 import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.ServerSocket
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 enum class CoreState { STOPPED, STARTING, RUNNING, ERROR }
 
@@ -79,6 +83,8 @@ object ProxyManager {
     private val apiBase: String get() = "http://127.0.0.1:$apiPort"
     private const val DELAY_TEST_URL = "http://www.gstatic.com/generate_204"
     private const val MAX_LOG_LINES = 400
+    private const val KEY_LAST_EXIT_CODE = "core_last_exit_code"
+    private const val KEY_LAST_FAILURE = "core_last_failure"
 
     /** 每次启动动态生成的随机 API secret：写入配置 secret 字段，全部 REST 调用带 Bearer 鉴权。 */
     private var apiSecret: String = newSecret()
@@ -93,6 +99,12 @@ object ProxyManager {
     private var process: Process? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** 启动/停止/配置写入共用的操作锁：消除多入口（启动、前台恢复、面板、订阅）并发竞争。 */
+    private val opLock = ReentrantLock()
+
+    /** 前台恢复的单飞标记：同一时间最多一个恢复任务。 */
+    private val recoveryInFlight = AtomicBoolean(false)
+
     private val _state = MutableStateFlow(CoreState.STOPPED)
     val state: StateFlow<CoreState> = _state
 
@@ -102,6 +114,37 @@ object ProxyManager {
 
     var lastError: String? = null
         private set
+
+    /** 最近一次内核退出码 / 退出时间 / 结构化失败原因（用于精确报错与跨进程诊断）。 */
+    @Volatile
+    var lastExitCode: Int? = null
+        private set
+
+    @Volatile
+    var lastFailure: String? = null
+        private set
+
+    /** 本地控制接口专用客户端：显式 NO_PROXY，避免系统代理/外部 VPN 代理配置影响本机回环通信。 */
+    private val localClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .proxy(Proxy.NO_PROXY)
+            .connectTimeout(1500, TimeUnit.MILLISECONDS)
+            .readTimeout(3000, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(false)
+            .connectionPool(ConnectionPool(1, 10, TimeUnit.SECONDS))
+            .build()
+    }
+
+    /** 健康探测专用客户端：更短超时，避免单次探测拖慢前台恢复。 */
+    private val probeClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .proxy(Proxy.NO_PROXY)
+            .connectTimeout(800, TimeUnit.MILLISECONDS)
+            .readTimeout(1200, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(false)
+            .connectionPool(ConnectionPool(1, 5, TimeUnit.SECONDS))
+            .build()
+    }
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -154,6 +197,16 @@ object ProxyManager {
         apiSecret = newSecret()
         runCatching { configFile.writeText(ensureBasics(configFile.readText())) }
         runCatching { master.writeText(SecretStore.encrypt(configFile.readText())) }
+        // 恢复上次进程留下的退出码/失败原因：冷启动后也能给出精确错误（而不是笼统的"未运行"）
+        runCatching {
+            val exit = prefs().getInt(KEY_LAST_EXIT_CODE, Int.MIN_VALUE)
+            lastExitCode = if (exit == Int.MIN_VALUE) null else exit
+            lastFailure = prefs().getString(KEY_LAST_FAILURE, null)?.takeIf { it.isNotBlank() }
+        }
+        CoreEventLog.append(appContext, "app-init"
+            + " ports=$mixedPort/$apiPort"
+            + " lastExit=$lastExitCode"
+            + " lastFailure=$lastFailure")
     }
 
     /** 从 start 开始找一个能被本机绑定的空闲端口（找不到则退回 start）。 */
@@ -212,28 +265,137 @@ object ProxyManager {
 
     // ------------------------------------------------------------------ 进程管理
 
-    /** 启动内核并等待 external-controller 就绪。清理残留进程 + 失败自动重试一次。 */
+    /** 启动内核（公共入口，串行化）。运行中先健康检查，健康则直接复用，不误杀正常内核。 */
     suspend fun start(): Boolean = withContext(Dispatchers.IO) {
-        if (_state.value == CoreState.RUNNING && pingVersion()) return@withContext true
-        shutdown()
+        opLock.withLock { startInternal(maxAttempts = 2) }
+    }
+
+    /** 内核健康检查：综合"进程存活 + 运行配置存在 + 控制接口可响应"三类证据。 */
+    suspend fun healthCheck(): CoreHealth = withContext(Dispatchers.IO) { healthCheckInternal() }
+
+    /**
+     * 前台恢复：单飞、有限次数、尊重用户开关；健康时不重启，只做强制状态确认。
+     * 返回 true 表示恢复后内核健康且处于 RUNNING。
+     */
+    suspend fun recoverIfNeeded(trigger: String): Boolean {
+        if (!isProxyEnabled()) {
+            CoreEventLog.append(appContext, "recovery-abort trigger=$trigger reason=proxy-disabled")
+            return false
+        }
+        if (!recoveryInFlight.compareAndSet(false, true)) {
+            CoreEventLog.append(appContext, "recovery-skip trigger=$trigger reason=already-running")
+            return _state.value == CoreState.RUNNING
+        }
+        return try {
+            withContext(Dispatchers.IO) { recoverInternal(trigger) }
+        } finally {
+            recoveryInFlight.set(false)
+        }
+    }
+
+    /** 面向用户的错误摘要（具体原因优先；完整诊断见内核日志与事件日志）。 */
+    fun errorSummary(): String = CoreRecoveryPolicy.failureSummary(_state.value, lastExitCode, lastFailure)
+
+    /** 是否有启动/恢复操作正在进行（前台恢复据此去重，避免把"正在恢复"误报成失败）。 */
+    fun isBusy(): Boolean = recoveryInFlight.get() || _state.value == CoreState.STARTING
+
+    private suspend fun healthCheckInternal(): CoreHealth {
+        val configPresent = configFile.exists() && configFile.length() > 10
+        val p = process
+        val alive = p != null && runCatching { p.isAlive }.getOrDefault(false)
+        var apiOk = false
+        if (alive && configPresent) {
+            var attempt = 0
+            while (attempt < CoreRecoveryPolicy.API_PROBE_ATTEMPTS && !apiOk) {
+                apiOk = probeVersion()
+                attempt++
+                if (!apiOk && attempt < CoreRecoveryPolicy.API_PROBE_ATTEMPTS) delay(250)
+            }
+        }
+        return CoreRecoveryPolicy.evaluateHealth(alive, configPresent, apiOk)
+    }
+
+    private suspend fun recoverInternal(trigger: String): Boolean {
+        CoreEventLog.append(
+            appContext,
+            "recovery-start trigger=$trigger state=${_state.value} lastExit=$lastExitCode lastFailure=$lastFailure"
+        )
+        if (healthCheckInternal() == CoreHealth.HEALTHY) {
+            lastFailure = null
+            persistFailure()
+            CoreEventLog.append(appContext, "recovery-healthy trigger=$trigger")
+            return true
+        }
+        var attempts = 0
+        while (CoreRecoveryPolicy.canRetry(attempts, isProxyEnabled())) {
+            attempts++
+            CoreEventLog.append(appContext, "recovery-attempt trigger=$trigger attempt=$attempts")
+            val started = startInternal(maxAttempts = 1)
+            if (started && healthCheckInternal() == CoreHealth.HEALTHY) {
+                lastFailure = null
+                persistFailure()
+                CoreEventLog.append(appContext, "recovery-ok trigger=$trigger attempts=$attempts")
+                return true
+            }
+            if (CoreRecoveryPolicy.canRetry(attempts, isProxyEnabled())) {
+                delay(CoreRecoveryPolicy.backoffMs(attempts - 1))
+            }
+        }
+        if (!isProxyEnabled()) {
+            CoreEventLog.append(appContext, "recovery-abort trigger=$trigger reason=proxy-disabled-during-recovery")
+            return false
+        }
+        lastFailure = CoreRecoveryPolicy.failureSummary(_state.value, lastExitCode, lastFailure)
+        lastError = lastFailure
+        _state.value = CoreState.ERROR
+        persistFailure()
+        appendLog("[ProxyManager] 自动恢复失败: $lastFailure")
+        CoreEventLog.append(appContext, "recovery-fail trigger=$trigger attempts=$attempts reason=$lastFailure")
+        return false
+    }
+
+    private suspend fun startInternal(maxAttempts: Int): Boolean {
+        // 运行中以健康检查为准：健康直接复用，绝不因单次探测失败杀掉正常内核
+        if (_state.value == CoreState.RUNNING && healthCheckInternal() == CoreHealth.HEALTHY) {
+            return true
+        }
+        shutdownInternal()
         killStaleCores()
+        // 运行期配置可能因服务被系统回收、崩溃或外部清理而丢失：启动前自愈
+        ensureRuntimeConfig()
+        if (!configFile.exists() || configFile.length() <= 10) {
+            lastFailure = "运行配置缺失且无法恢复"
+            lastError = lastFailure
+            _state.value = CoreState.ERROR
+            persistFailure()
+            appendLog("[ProxyManager] $lastFailure")
+            CoreEventLog.append(appContext, "start-fail reason=config-missing")
+            return false
+        }
         _state.value = CoreState.STARTING
         appendLog("[ProxyManager] 启动内核… 配置: ${configFile.absolutePath} (${configFile.length()} B)")
         val bin = File(appContext.applicationInfo.nativeLibraryDir, "libmihomo.so")
         if (!bin.exists()) {
-            lastError = "未找到内核文件: ${bin.absolutePath}"
+            lastFailure = "未找到内核文件: ${bin.absolutePath}"
+            lastError = lastFailure
             _state.value = CoreState.ERROR
-            return@withContext false
+            persistFailure()
+            CoreEventLog.append(appContext, "start-fail reason=binary-missing")
+            return false
         }
         runCatching { bin.setExecutable(true) }
 
-        repeat(2) { attempt ->
+        repeat(maxAttempts) { attempt ->
             try {
                 val pb = ProcessBuilder(bin.absolutePath, "-d", coreDir.absolutePath)
                     .directory(coreDir)
                     .redirectErrorStream(true)
                 val p = pb.start()
                 process = p
+                CoreEventLog.append(
+                    appContext,
+                    "core-spawn pid=${runCatching { p.pid() }.getOrNull()} attempt=${attempt + 1}"
+                )
                 scope.launch { readLogs(p) }
 
                 val deadline = System.currentTimeMillis() + 20_000
@@ -242,48 +404,116 @@ object ProxyManager {
                         appendLog("[ProxyManager] 内核进程提前退出（第 ${attempt + 1} 次尝试）")
                         break
                     }
-                    if (pingVersion()) {
+                    if (probeVersion()) {
                         lastError = null
+                        lastFailure = null
+                        persistFailure()
                         _state.value = CoreState.RUNNING
                         appendLog("[ProxyManager] 内核 API 已就绪，已加载保存的配置")
+                        CoreEventLog.append(appContext, "core-ready attempt=${attempt + 1}")
                         runCatching { configFile.copyTo(File(coreDir, "config.yaml.bak"), overwrite = true) }
-                        return@withContext true
+                        return true
                     }
                     delay(300)
                 }
                 runCatching { p.destroyForcibly() }
-                if (attempt == 0) {
-                    appendLog("[ProxyManager] 首次启动失败，清理后 1 秒重试")
+                if (attempt < maxAttempts - 1) {
+                    appendLog("[ProxyManager] 第 ${attempt + 1} 次启动失败，清理后 1 秒重试")
                     killStaleCores()
                     delay(1000)
                 }
             } catch (e: Exception) {
                 appendLog("[ProxyManager] 启动异常: ${e.message}")
-                if (attempt == 0) delay(1000)
+                if (attempt < maxAttempts - 1) delay(1000)
             }
         }
-        lastError = "内核启动失败（已重试）: " +
-            synchronized(logBuffer) { logBuffer.takeLast(3).joinToString(" | ") }
+        val tail = synchronized(logBuffer) { logBuffer.takeLast(1).firstOrNull() }
+        lastFailure = "内核启动失败（已尝试 $maxAttempts 次）" + (tail?.let { ": $it" } ?: "")
+        lastError = lastFailure
         _state.value = CoreState.ERROR
+        persistFailure()
+        CoreEventLog.append(appContext, "start-fail reason=startup attempts=$maxAttempts tail=$tail")
         false
     }
 
-    /** 同步销毁内核进程（onTaskRemoved / onDestroy 中调用）。
-     *  wipeRuntime=true 仅用于进程退出路径：清除运行期明文配置（静置只留加密主副本）。 */
+    /** 控制接口探测：本地回环直连（NO_PROXY）+ 短超时，避免系统代理/瞬时抖动影响判定。 */
+    private fun probeVersion(): Boolean = runCatching {
+        val req = apiBuilder("/version").get().build()
+        probeClient.newCall(req).execute().use { it.isSuccessful }
+    }.getOrDefault(false)
+
+    /** 同步销毁内核进程（代理开关关闭 / 启动失败回滚 / 用户明确退出时调用）。
+     *  wipeRuntime=true 仅用于"用户明确退出"路径：清除运行期明文配置（静置只留加密主副本）。 */
     fun shutdown(wipeRuntime: Boolean = false) {
+        opLock.withLock { shutdownInternal(wipeRuntime) }
+    }
+
+    private fun shutdownInternal(wipeRuntime: Boolean = false) {
         val p = process
         process = null
         if (p != null) {
             runCatching { p.destroyForcibly() }
             runCatching { p.waitFor(2, TimeUnit.SECONDS) }
             appendLog("[ProxyManager] 内核进程已销毁")
+            CoreEventLog.append(appContext, "core-shutdown-by-app")
         }
         if (wipeRuntime) {
             runCatching { configFile.delete() }
             runCatching { File(coreDir, "config.yaml.bak").delete() }
             runCatching { File(coreDir, "config.yaml.tmp").delete() }
+            runCatching {
+                prefs().edit().remove(KEY_LAST_EXIT_CODE).remove(KEY_LAST_FAILURE).apply()
+            }
+            lastExitCode = null
+            lastFailure = null
+            CoreEventLog.append(appContext, "runtime-config-wiped")
         }
         _state.value = CoreState.STOPPED
+    }
+
+    /**
+     * 运行期配置自愈：运行副本缺失时按 备份 → 加密主副本 → 内置默认 恢复，
+     * 再用本次会话的端口/secret 归一化并同步加密主副本。
+     * 这样即使配置在运行中被删（旧版本曾被服务销毁路径误删），前台恢复也能成功，不再依赖冷启动。
+     */
+    private fun ensureRuntimeConfig() {
+        val hasRuntime = configFile.exists() && configFile.length() > 10
+        val bak = File(coreDir, "config.yaml.bak")
+        val master = File(appContext.filesDir, "config.enc")
+        val hasBackup = bak.exists() && bak.length() > 10
+        val hasMaster = master.exists() && master.length() > 10
+        val source = CoreRecoveryPolicy.configSource(hasRuntime, hasBackup, hasMaster)
+        if (source == ConfigSource.EXISTING) return
+        runCatching {
+            when (source) {
+                ConfigSource.BACKUP -> bak.copyTo(configFile, overwrite = true)
+                ConfigSource.ENCRYPTED_MASTER -> {
+                    val plain = SecretStore.decrypt(master.readText())
+                    if (plain != null && plain.length > 10) {
+                        configFile.writeText(plain)
+                    } else {
+                        appContext.assets.open("default_config.yaml").use { it.copyTo(configFile.outputStream()) }
+                    }
+                }
+                else -> appContext.assets.open("default_config.yaml").use { it.copyTo(configFile.outputStream()) }
+            }
+            configFile.writeText(ensureBasics(configFile.readText()))
+            master.writeText(SecretStore.encrypt(configFile.readText()))
+            appendLog("[ProxyManager] 运行配置缺失，已从 $source 恢复")
+            CoreEventLog.append(appContext, "runtime-config-restored source=$source")
+        }.onFailure {
+            CoreEventLog.append(appContext, "runtime-config-restore-fail ${it.message}")
+        }
+    }
+
+    private fun persistFailure() {
+        runCatching {
+            val edit = prefs().edit()
+            val exit = lastExitCode
+            if (exit != null) edit.putInt(KEY_LAST_EXIT_CODE, exit)
+            if (lastFailure != null) edit.putString(KEY_LAST_FAILURE, lastFailure) else edit.remove(KEY_LAST_FAILURE)
+            edit.apply()
+        }
     }
 
     private var lastReviveAt = 0L
@@ -294,24 +524,45 @@ object ProxyManager {
         } catch (_: Exception) {
         }
         val exit = runCatching { p.exitValue() }.getOrNull()
-        appendLog("[ProxyManager] 内核输出流结束 exitCode=$exit")
+        val stillAlive = runCatching { p.isAlive }.getOrDefault(false)
+        // shutdownInternal() 会先把 process 置空再销毁进程：此时 EOF 是我们主动关闭导致的，
+        // 不应记为"异常退出"，也不应持久化成错误信息。
+        val intentional = process !== p
+        if (!intentional) {
+            lastExitCode = exit
+            persistFailure()
+        }
+        appendLog("[ProxyManager] 内核输出流结束 exitCode=$exit aliveAfterEof=$stillAlive intentional=$intentional")
+        CoreEventLog.append(appContext, "core-exit exitCode=$exit intentional=$intentional")
         if (process === p) {
             process = null
             val wasRunning = _state.value == CoreState.RUNNING
             if (wasRunning || _state.value == CoreState.STARTING) {
                 _state.value = CoreState.STOPPED
             }
-            // 内核在运行中被系统查杀（Android 12+ 幻影进程清理/厂商省电）：
-            // 应用仍在前台时自动复活，冷却 5 秒防止循环重启
-            if (wasRunning && isProxyEnabled() &&
-                System.currentTimeMillis() - lastReviveAt > 5000 &&
-                ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-            ) {
-                lastReviveAt = System.currentTimeMillis()
-                appendLog("[ProxyManager] 检测到内核被系统回收，1.5 秒后自动重启")
-                scope.launch {
-                    delay(1500)
-                    if (_state.value == CoreState.STOPPED && isProxyEnabled()) start()
+            if (wasRunning) {
+                lastFailure = "内核进程已退出（exitCode=${exit ?: "未知"}）"
+                persistFailure()
+                val foreground = ProcessLifecycleOwner.get().lifecycle.currentState
+                    .isAtLeast(Lifecycle.State.STARTED)
+                val now = System.currentTimeMillis()
+                if (isProxyEnabled() && foreground &&
+                    now - lastReviveAt > CoreRecoveryPolicy.REVIVE_COOLDOWN_MS
+                ) {
+                    lastReviveAt = now
+                    appendLog("[ProxyManager] 检测到内核退出，1.5 秒后自动恢复")
+                    CoreEventLog.append(appContext, "core-auto-revive-scheduled")
+                    scope.launch {
+                        delay(1500)
+                        if (isProxyEnabled() && _state.value != CoreState.RUNNING) {
+                            recoverIfNeeded("auto-revive")
+                        }
+                    }
+                } else {
+                    CoreEventLog.append(
+                        appContext,
+                        "core-exit-no-revive foreground=$foreground enabled=${isProxyEnabled()}"
+                    )
                 }
             }
         }
@@ -331,14 +582,13 @@ object ProxyManager {
     private fun apiBuilder(path: String): Request.Builder =
         Request.Builder().url(apiBase + path).header("Authorization", "Bearer $apiSecret")
 
+    /** 本机控制接口请求：固定走 localClient（NO_PROXY），不受系统代理/外部 VPN 代理配置影响。 */
     private fun apiGet(path: String): String? {
         val req = apiBuilder(path).get().build()
         return runCatching {
-            client.newCall(req).execute().use { if (it.isSuccessful) it.body?.string() else null }
+            localClient.newCall(req).execute().use { if (it.isSuccessful) it.body?.string() else null }
         }.getOrNull()
     }
-
-    private fun pingVersion(): Boolean = apiGet("/version") != null
 
     suspend fun version(): String? = withContext(Dispatchers.IO) {
         apiGet("/version")?.let { runCatching { JSONObject(it).optString("version") }.getOrNull() }
@@ -376,7 +626,7 @@ object ProxyManager {
     suspend fun selectNode(group: String, node: String): Boolean = withContext(Dispatchers.IO) {
         val body = JSONObject().put("name", node).toString().toRequestBody(jsonType)
         val req = apiBuilder("/proxies/${Uri.encode(group)}").put(body).build()
-        runCatching { client.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
+        runCatching { localClient.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
     }
 
     /** GET /proxies/{name}/delay 单节点测速，超时/失败返回 null。 */
@@ -390,7 +640,7 @@ object ProxyManager {
     suspend fun reloadConfig(): Boolean = withContext(Dispatchers.IO) {
         val body = JSONObject().put("path", configFile.absolutePath).toString().toRequestBody(jsonType)
         val req = apiBuilder("/configs?force=true").put(body).build()
-        runCatching { client.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
+        runCatching { localClient.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
     }
 
     // ------------------------------------------------------------------ 配置与订阅
@@ -666,7 +916,7 @@ object ProxyManager {
     suspend fun setMode(mode: String): Boolean = withContext(Dispatchers.IO) {
         val body = JSONObject().put("mode", mode).toString().toRequestBody(jsonType)
         val req = apiBuilder("/configs").patch(body).build()
-        val ok = runCatching { client.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
+        val ok = runCatching { localClient.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
         if (ok) {
             setPreferredMode(mode)
             // 全局模式语义：所有流量必须经代理转发。若 GLOBAL 组当前选中 DIRECT，
