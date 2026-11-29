@@ -27,7 +27,6 @@ import java.net.ServerSocket
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.withLock
 
 enum class CoreState { STOPPED, STARTING, RUNNING, ERROR }
 
@@ -267,7 +266,14 @@ object ProxyManager {
 
     /** 启动内核（公共入口，串行化）。运行中先健康检查，健康则直接复用，不误杀正常内核。 */
     suspend fun start(): Boolean = withContext(Dispatchers.IO) {
-        opLock.withLock { startInternal(maxAttempts = 2) }
+        // 注意：不能把挂起调用放进 withLock 的临界区（Kotlin 1.9 会报 suspension point in critical section），
+        // 这里用显式 lock/unlock；start 全程跑在 IO 线程，不会阻塞主线程。
+        opLock.lock()
+        try {
+            startInternal(maxAttempts = 2)
+        } finally {
+            opLock.unlock()
+        }
     }
 
     /** 内核健康检查：综合"进程存活 + 运行配置存在 + 控制接口可响应"三类证据。 */
@@ -394,7 +400,7 @@ object ProxyManager {
                 process = p
                 CoreEventLog.append(
                     appContext,
-                    "core-spawn pid=${runCatching { p.pid() }.getOrNull()} attempt=${attempt + 1}"
+                    "core-spawn attempt=${attempt + 1}"
                 )
                 scope.launch { readLogs(p) }
 
@@ -433,7 +439,7 @@ object ProxyManager {
         _state.value = CoreState.ERROR
         persistFailure()
         CoreEventLog.append(appContext, "start-fail reason=startup attempts=$maxAttempts tail=$tail")
-        false
+        return false
     }
 
     /** 控制接口探测：本地回环直连（NO_PROXY）+ 短超时，避免系统代理/瞬时抖动影响判定。 */
@@ -445,7 +451,15 @@ object ProxyManager {
     /** 同步销毁内核进程（代理开关关闭 / 启动失败回滚 / 用户明确退出时调用）。
      *  wipeRuntime=true 仅用于"用户明确退出"路径：清除运行期明文配置（静置只留加密主副本）。 */
     fun shutdown(wipeRuntime: Boolean = false) {
-        opLock.withLock { shutdownInternal(wipeRuntime) }
+        // 可能从主线程调用（服务 onTaskRemoved），因此不无限等待操作锁：
+        // 最多等 2 秒，拿不到锁也继续执行（此时以"清空引用 + 杀已知进程"为准，
+        // 极端并发下的残留进程由下次启动的 killStaleCores 清理），避免主线程被长时间阻塞。
+        val acquired = runCatching { opLock.tryLock(2, TimeUnit.SECONDS) }.getOrDefault(false)
+        try {
+            shutdownInternal(wipeRuntime)
+        } finally {
+            if (acquired) runCatching { opLock.unlock() }
+        }
     }
 
     private fun shutdownInternal(wipeRuntime: Boolean = false) {
