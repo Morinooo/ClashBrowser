@@ -492,6 +492,44 @@ window.webkitRTCPeerConnection=undefined;window.mozRTCPeerConnection=undefined;
 """
 
 /**
+ * 页面缩放解锁（v1.17.0）：
+ * 很多漫画/图片站用 viewport 的 user-scalable=no / maximum-scale=1 禁止页面缩放，
+ * 即使 WebView 打开了捏合缩放也会被页面限制吃掉。这里在 document-start 注入，
+ * 并在 DOMContentLoaded / load 时再兜底，只放宽缩放相关参数，
+ * 不动 width / initial-scale，避免改变站点原有排版。
+ */
+internal const val ENABLE_ZOOM_SCRIPT = """
+(function () {
+  if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
+  function relax() {
+    try {
+      var metas = document.querySelectorAll('meta[name="viewport"]');
+      for (var i = 0; i < metas.length; i++) {
+        var before = String(metas[i].content || '');
+        var c = before;
+        if (!c) continue;
+        c = c.replace(/user-scalable\s*=\s*(no|0)/gi, 'user-scalable=yes');
+        if (/maximum-scale\s*=/i.test(c)) {
+          c = c.replace(/maximum-scale\s*=\s*[0-9.]+/gi, 'maximum-scale=5');
+        } else {
+          c += ', maximum-scale=5';
+        }
+        if (/minimum-scale\s*=/i.test(c)) {
+          c = c.replace(/minimum-scale\s*=\s*[0-9.]+/gi, 'minimum-scale=0.25');
+        } else {
+          c += ', minimum-scale=0.25';
+        }
+        if (c !== before) metas[i].content = c;
+      }
+    } catch (e) {}
+  }
+  relax();
+  document.addEventListener('DOMContentLoaded', relax);
+  window.addEventListener('load', relax);
+})();
+"""
+
+/**
  * document-start 脚本的允许来源规则。
  *
  * WebView 只接受规范格式：全来源 `*`、精确来源（如 https://example.com）、
@@ -527,6 +565,8 @@ private fun createWebView(
         val origins = DOCUMENT_START_ORIGINS
         runCatching { WebViewCompat.addDocumentStartJavaScript(wv, EME_FALLBACK_SCRIPT, origins) }
         runCatching { WebViewCompat.addDocumentStartJavaScript(wv, CTX_CAPTURE_SCRIPT, origins) }
+        // 页面缩放解锁：把站点 viewport 里的 user-scalable=no / maximum-scale=1 放宽
+        runCatching { WebViewCompat.addDocumentStartJavaScript(wv, ENABLE_ZOOM_SCRIPT, origins) }
         // WebRTC 防泄露：无痕强制、普通标签依开关，禁用 RTCPeerConnection 防 ICE 候选地址暴露真实 IP
         if (tab.incognito || ProxyManager.isWebRtcBlock()) {
             runCatching { WebViewCompat.addDocumentStartJavaScript(wv, WEBRTC_BLOCK_SCRIPT, origins) }
@@ -577,6 +617,10 @@ private fun createWebView(
         databaseEnabled = true
         useWideViewPort = true
         loadWithOverviewMode = true
+        // v1.17.0 页面缩放：允许捏合/双击缩放；隐藏系统自带的 +/- 浮动按钮
+        setSupportZoom(true)
+        builtInZoomControls = true
+        displayZoomControls = false
         setSupportMultipleWindows(ProxyManager.isOpenNewTab())
         javaScriptCanOpenWindowsAutomatically = true
         mediaPlaybackRequiresUserGesture = false
@@ -641,6 +685,8 @@ private fun createWebView(
                 else HistoryStore.record(url, view.title ?: "")
             }
             if (ProxyManager.isDesktopUa()) view.evaluateJavascript(DESKTOP_VIEWPORT_SCRIPT, null)
+            // 页面加载完再兜底解锁一次缩放（站点可能用 JS 覆写 viewport；桌面模式脚本也在这里改过 viewport）
+            runCatching { view.evaluateJavascript(ENABLE_ZOOM_SCRIPT, null) }
             (view as? SecureWebView)?.installPasswordWatch()
         }
     }
@@ -1184,6 +1230,25 @@ private fun BrowserScreen(
                 ).show()
             }
             CtxAction.VIEW_IMAGE -> commitAddress(info.imageUrl)
+            // 长按菜单的页面缩放（双指捏合/双击缩放之外的显式入口）
+            CtxAction.ZOOM_IN, CtxAction.ZOOM_OUT, CtxAction.ZOOM_RESET -> {
+                val wv = activeTab.webView
+                if (wv == null) {
+                    Toast.makeText(context, "当前页面不可缩放", Toast.LENGTH_SHORT).show()
+                } else {
+                    when (action) {
+                        CtxAction.ZOOM_IN -> wv.zoomIn()
+                        CtxAction.ZOOM_OUT -> wv.zoomOut()
+                        else -> runCatching { wv.zoomBy(1f / wv.scale) }
+                    }
+                    // 缩放异步生效，稍等再回读实际比例给用户一个反馈
+                    scope.launch {
+                        delay(120)
+                        val pct = (wv.scale * 100f).toInt().coerceAtLeast(1)
+                        Toast.makeText(context, "页面缩放：$pct%", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
             CtxAction.SAVE_IMAGE, CtxAction.DOWNLOAD_IMAGE, CtxAction.SHARE_IMAGE, CtxAction.SCAN_QR -> {
                 val url = info.imageUrl
                 scope.launch(Dispatchers.IO) {

@@ -75,7 +75,8 @@ data class CtxInfo(
 
 enum class CtxAction {
     BACKGROUND, NEW_TAB, VIEW_IMAGE, SAVE_IMAGE, DOWNLOAD_IMAGE, SHARE_IMAGE,
-    IMAGE_MODE, PAGE_INFO, MARK_AD, COPY_TEXT, SCAN_QR, COPY_LINK, SHARE
+    IMAGE_MODE, PAGE_INFO, MARK_AD, COPY_TEXT, SCAN_QR, COPY_LINK, SHARE,
+    ZOOM_IN, ZOOM_OUT, ZOOM_RESET
 }
 
 /** 长按上下文菜单：按命中对象（链接/图片/普通可点击元素）动态给出可用操作。 */
@@ -130,6 +131,27 @@ fun ContextMenuSheet(info: CtxInfo, onAction: (CtxAction) -> Unit, onDismiss: ()
                     if (row.size == 1) Spacer(Modifier.weight(1f))
                 }
                 Spacer(Modifier.height(8.dp))
+            }
+            // 页面缩放（v1.17.0）：双指/双击之外，给长按菜单一个明确的缩放入口
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    CtxAction.ZOOM_OUT to "缩小",
+                    CtxAction.ZOOM_RESET to "重置缩放",
+                    CtxAction.ZOOM_IN to "放大"
+                ).forEach { (act, label) ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.weight(1f).clickable { onAction(act) }
+                    ) {
+                        Text(
+                            label,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)
+                        )
+                    }
+                }
             }
         }
     }

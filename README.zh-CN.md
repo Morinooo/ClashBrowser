@@ -47,6 +47,7 @@ ClashBrowser **不内置**任何订阅、节点或代理服务，你需要自备
 - 紧凑地址栏：直达网址、无空格含点自动补 `https://`、其余走 Google 搜索；聚焦时展开并显示清空按钮
 - 前进 / 后退 / 刷新 / 停止、加载进度条、主页按钮
 - `target="_blank"` / `window.open()` 新建标签承载（可开关）
+- 页面缩放：双指捏合 / 双击缩放，长按菜单另有「缩小 / 重置缩放 / 放大」；自动放宽站点 viewport 的 `user-scalable=no` / `maximum-scale=1` 限制，漫画与图片站也能放大看细节
 - HTML5 视频全屏播放，返回键退出全屏
 
 ### 内置代理内核
@@ -229,7 +230,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## 当前开发状态
 
-版本 **1.16.5**（`versionCode 29`），持续开发中。版本名遵循 semver（新增功能=次版本、修复=修订号），旧号对照见 CHANGELOG。
+版本 **1.17.0**（`versionCode 30`），持续开发中。版本名遵循 semver（新增功能=次版本、修复=修订号），旧号对照见 CHANGELOG。
 
 | 模块 | 状态 |
 |---|---|

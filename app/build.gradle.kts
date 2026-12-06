@@ -16,8 +16,8 @@ android {
         applicationId = "com.jomo.clashbrowser"
         minSdk = 26
         targetSdk = 34
-        versionCode = 29
-        versionName = "1.16.5"
+        versionCode = 30
+        versionName = "1.17.0"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 

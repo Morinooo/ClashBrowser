@@ -49,6 +49,7 @@ The idea is simple: put the Clash configuration centre *inside* the browser, and
 - Compact address bar: direct URL, `https://` auto-prefix, or Google search; focus expands the bar and shows a clear button
 - Forward / back / reload / stop, load progress, home button
 - `target="_blank"` / `window.open()` opened as a new tab (toggleable)
+- Page zoom: pinch-to-zoom and double-tap zoom, plus 缩小 / 重置缩放 / 放大 in the long-press menu; site viewport locks (`user-scalable=no`, `maximum-scale=1`) are relaxed so manga and image pages can be enlarged
 - Fullscreen HTML5 video with back-button exit
 
 ### Embedded proxy core
@@ -232,7 +233,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## Current status
 
-Version **1.16.5** (`versionCode 29`), actively developed. Version names follow
+Version **1.17.0** (`versionCode 30`), actively developed. Version names follow
 semver (feature = minor, fix = patch); see CHANGELOG for the old→new map.
 
 | Area | Status |

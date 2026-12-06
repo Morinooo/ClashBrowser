@@ -36,5 +36,19 @@ class WebViewScriptsTest {
     fun injectedScriptsScopeThemselvesToHttpPages() {
         // 使用全来源 "*" 后，协议限制改由脚本自己完成（不作用于 file:// 等文档）
         assertTrue(WEBRTC_BLOCK_SCRIPT.contains("location.protocol"))
+        assertTrue(ENABLE_ZOOM_SCRIPT.contains("location.protocol"))
+    }
+
+    @Test
+    fun zoomScriptRelaxesViewportWithoutChangingLayout() {
+        // 只放宽缩放相关参数
+        assertTrue(ENABLE_ZOOM_SCRIPT.contains("user-scalable=yes"))
+        assertTrue(ENABLE_ZOOM_SCRIPT.contains("maximum-scale=5"))
+        assertTrue(ENABLE_ZOOM_SCRIPT.contains("minimum-scale=0.25"))
+        // 不能改动站点布局参数（width / initial-scale 由页面自己决定）
+        assertTrue(!ENABLE_ZOOM_SCRIPT.contains("initial-scale"))
+        assertTrue(!ENABLE_ZOOM_SCRIPT.contains("width="))
+        // 至少有 DOMContentLoaded 兜底，站点用 JS 改 viewport 时也能恢复
+        assertTrue(ENABLE_ZOOM_SCRIPT.contains("DOMContentLoaded"))
     }
 }

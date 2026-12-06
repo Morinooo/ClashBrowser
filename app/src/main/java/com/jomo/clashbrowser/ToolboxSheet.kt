@@ -1051,7 +1051,7 @@ fun ToolboxSheet(
                     Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())
                 ) {
                     Text("ClashBrowser", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    Text("v1.16.5 · 轻量无广告代理浏览器", fontSize = 12.sp, color = Color.Gray)
+                    Text("v1.17.0 · 轻量无广告代理浏览器", fontSize = 12.sp, color = Color.Gray)
                     Text("Made by Morin with Qwen.", fontSize = 11.sp, color = Color.Gray)
                     Spacer(Modifier.height(16.dp))
 
@@ -1074,7 +1074,15 @@ fun ToolboxSheet(
                     )
                     Spacer(Modifier.height(6.dp))
                     ChangelogBlock(
-                        "v1.16.5（当前）",
+                        "v1.17.0（当前）",
+                        "新增页面缩放：WebView 开启双指捏合/双击缩放（隐藏系统 +/− 浮动按钮）；" +
+                            "注入脚本放宽站点 viewport 的 user-scalable=no / maximum-scale=1 限制，漫画、图片站也能放大看细节；" +
+                            "长按菜单底部新增「缩小 / 重置缩放 / 放大」入口，操作后提示当前缩放百分比；" +
+                            "不改站点原有排版参数（width/initial-scale），桌面模式与阅读模式不受影响。"
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    ChangelogBlock(
+                        "v1.16.5",
                         "修复「切后台后再开外部代理软件，回来内核异常、必须冷启动」的根因：系统回收后台服务时不再误杀内核、删除运行配置；" +
                             "新增运行期配置自愈（备份/加密主副本/默认配置按序恢复），前台恢复不再依赖冷启动；" +
                             "新增综合健康检查（进程存活 + 配置存在 + 控制接口可响应），连续探测失败才重启，不再因一次探测失败误杀正常内核；" +

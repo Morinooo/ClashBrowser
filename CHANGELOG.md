@@ -17,6 +17,27 @@ installed apps can always upgrade; only `versionName` / tags were reorganized.
 1.7.0→1.14.0. GitHub releases were retagged accordingly (v1.13.0 / v1.13.1 /
 v1.13.2 / v1.14.0); older history never had published releases.
 
+## [1.17.0] — versionCode 30
+
+### Added
+- Page zoom:
+  - WebView now enables pinch-to-zoom and double-tap zoom
+    (`supportZoom` + `builtInZoomControls`, with the system +/- overlay hidden).
+  - Many manga/image sites ship `user-scalable=no` / `maximum-scale=1` in their
+    viewport meta, which previously swallowed the gesture. A document-start
+    script (plus `DOMContentLoaded`/`load`/`onPageFinished` fallbacks) relaxes
+    only the zoom-related parts — `user-scalable=yes`, `maximum-scale=5`,
+    `minimum-scale=0.25` — and leaves `width`/`initial-scale` untouched so the
+    site layout does not change.
+  - The long-press context menu gained a dedicated row: **缩小 / 重置缩放 / 放大**,
+    with a toast showing the resulting zoom percentage.
+- Reads/scoped scripts still run only on `http(s)` documents; desktop mode and
+  reader mode are unaffected.
+
+### Notes
+- Unit tests: `WebViewScriptsTest` now also asserts the zoom script keeps the
+  protocol guard and the zoom-relaxing rules (suite: 40 cases).
+
 ## [1.16.5] — versionCode 29
 
 ### Fixed
