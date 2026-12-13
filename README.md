@@ -275,8 +275,7 @@ semver (feature = minor, fix = patch); see CHANGELOG for the old→new map.
 
 These are intended directions, not promises:
 
-- Pin core/Geo data versions and verify checksums during the build
-- Release signing setup and a reproducible release workflow
+- **ClashBrowser 2.0** — multi-container isolation, userscripts, filter-list subscriptions and encrypted cloud sync: see [docs/ROADMAP-2.0.md](docs/ROADMAP-2.0.md).
 - More screenshots (browsing, nodes, dark mode) and short demo recordings
 - Additional ABI support (if there is demand)
 

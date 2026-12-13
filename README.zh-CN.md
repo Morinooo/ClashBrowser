@@ -271,8 +271,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 以下为计划方向，不是承诺：
 
-- 固定内核 / Geo 数据版本并在构建时校验
-- 配置 release 签名与可复现的发布流程
+- **ClashBrowser 2.0**：多容器隔离、油猴脚本、规则订阅与端到端加密云同步，详见 [docs/ROADMAP-2.0.md](docs/ROADMAP-2.0.md)。
 - 补充更多截图（浏览/节点/深色模式）与演示视频
 - 视需求增加其它 ABI
 
