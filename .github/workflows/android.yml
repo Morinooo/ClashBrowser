@@ -2,9 +2,10 @@ name: Android build
 
 on:
   push:
-    branches: [ main ]
+    # main 维护 1.x；dev/2.0 推进 2.0（push 即构建，PR 同样会跑）
+    branches: [ main, 'dev/**' ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, 'dev/**' ]
   workflow_dispatch:
 
 permissions:

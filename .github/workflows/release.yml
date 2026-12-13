@@ -66,6 +66,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # 带 '-' 的 tag（如 v2.0.0-alpha.1 / v2.0.0-beta.1）自动发布为 prerelease，
+          # 否则 GitHub 会把 alpha 当成 Latest 正式版顶掉稳定版。
+          PRERELEASE=""
+          case "${GITHUB_REF_NAME}" in
+            *-*) PRERELEASE="--prerelease" ;;
+          esac
           NOTES="docs/releases/${GITHUB_REF_NAME}.md"
           if [ ! -f "$NOTES" ]; then
             # Renamed historical tags: notes live on main, code snapshot stays at the tag
@@ -82,4 +88,5 @@ jobs:
             SHA256SUMS \
             --title "ClashBrowser ${GITHUB_REF_NAME}" \
             --notes-file "$NOTES" \
-            --verify-tag
+            --verify-tag \
+            $PRERELEASE
