@@ -198,9 +198,11 @@ internal object SiteRoutingRules {
             if (ruleLines.isEmpty()) {
                 return SiteRoutingResult(cleaned.joinToString(nl), 0, skipped, group, true)
             }
-            val block = mutableListOf(MARK_BEGIN)
-            ruleLines.forEach { block.add("- $it") }
-            block.add(MARK_END)
+            // 配置里没有 rules 段：补一个块状 rules 列表，再插入置顶规则
+            val block = mutableListOf("rules:")
+            block.add("  $MARK_BEGIN")
+            ruleLines.forEach { block.add("  - $it") }
+            block.add("  $MARK_END")
             return SiteRoutingResult((cleaned + block).joinToString(nl), applied, skipped, group, true)
         }
 
