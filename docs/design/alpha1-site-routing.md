@@ -1,6 +1,6 @@
 # Alpha.1 Design — One-Tap Site Routing | 一键域名分流设计
 
-- Status / 状态：**Design，待实现**（2026-12-13）
+- Status / 状态：**Implemented，待 CI 与真机验证**（2026-12-14）
 - Branch / 分支：`dev/2.0`
 - Target / 目标版本：`v2.0.0-alpha.1`（versionCode `20001`）
 - Related decision / 对应决策：`docs/ROADMAP-2.0.md` → Confirmed decisions #2
@@ -71,9 +71,9 @@ data class SiteRule(
 | BLOCK | `DOMAIN-SUFFIX,<host>,REJECT` |
 | PROXY | `DOMAIN-SUFFIX,<host>,<group>` |
 
-- `group` = 用户指定的默认分流组；未指定时解析：从当前 `/proxies` 中取 **类型为 `Selector` 且名称不在 `{DIRECT, REJECT, GLOBAL, PASS}`** 的组，取第一个（按内核返回顺序）。
-- 内核未运行 / 无订阅 → 无法解析：UI 将「走代理」置灰并提示「请先导入订阅或连接内核」。
-- **注入前校验组名**：若规则里的 group 不在当前组名集合中（订阅换组名），该条规则**跳过不注入**，并在管理页标红提示「目标策略组已不存在」。避免整份配置加载失败。
+- `group` = 用户指定的默认分流组；未指定时从**配置文本的 `proxy-groups`** 解析（不依赖内核运行）：取第一个 `type` 含 `select`、名称不在 `{DIRECT, REJECT, GLOBAL, PASS}` 的组。
+- 内核未运行也能正确解析与注入（纯文本解析），不会写入不存在的组导致配置加载失败。
+- **注入前校验组名**：规则目标组必须出现在该配置的 `proxy-groups` 中；缺失时**跳过该条规则**（不注入），避免整份配置加载失败。管理页在"当前配置没有可用策略组"时给出提示。
 - 使用 `DOMAIN-SUFFIX`：精确 host 会同时覆盖其子域（漫画站常见 `m.example.com`），符合"整站分流"的直觉。
 
 ---
@@ -139,7 +139,7 @@ private fun buildRuntimeConfig(raw: String): String =
 - 空态文案：「还没有站点规则。打开网页后点地址栏的分流图标即可设置。」
 
 ### 6.3 状态提示
-- 组缺失的 PROXY 规则在列表中红字提示；
+- 当前配置没有可用 Selector 组时，管理页提示「走代理规则暂不生效」；
 - reload 失败时 Toast + 内核日志。
 
 ---
@@ -209,9 +209,9 @@ private fun buildRuntimeConfig(raw: String): String =
 
 ---
 
-## 11. 待确认 | Open questions
+## 11. 已确认决策 | Confirmed decisions（2026-12-14）
 
-1. 地址栏分流图标位置：紧邻代理状态圆点，还是收进现有「更多」菜单（不新增图标）？
-2. 默认分流组选择器放在「站点分流」管理页，是否可以？
-3. 站点规则采用加密存储（建议）还是明文 JSON？
-4. 规则上限 500 条是否合适？
+1. 地址栏**新增分流图标**（紧邻页内查找/刷新图标组），不塞进「更多」菜单。
+2. 默认分流组选择器放在「站点分流」管理页。
+3. 站点规则采用 **SecretStore 加密存储**。
+4. 规则上限 **500 条**。

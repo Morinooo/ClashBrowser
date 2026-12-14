@@ -76,6 +76,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -112,6 +114,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.TextFieldValue
@@ -1343,6 +1346,20 @@ private fun BrowserScreen(
         activeTab.webView?.webChromeClient?.onHideCustomView()
     }
 
+    // 当前站点一键分流（v2.0.0-alpha.1）：规则与默认组变化时通过 routingVersion 触发刷新
+    var routingMenuOpen by remember { mutableStateOf(false) }
+    var routingVersion by remember { mutableIntStateOf(0) }
+    val routingHost = remember(activeTab.id, activeTab.url) { SiteRoutingRules.normalizeHost(activeTab.url) }
+    val routingRule = remember(routingHost, routingVersion) { routingHost?.let { SiteRoutingStore.ruleFor(it) } }
+    val routingGroup = remember(routingVersion) {
+        runCatching {
+            SiteRoutingRules.resolveGroup(
+                SiteRoutingRules.parseGroups(ProxyManager.currentConfigText()),
+                SiteRoutingStore.defaultGroup()
+            )
+        }.getOrNull()
+    }
+
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         // ---------- 顶部地址栏 ----------
         Row(
@@ -1446,6 +1463,80 @@ private fun BrowserScreen(
                     exit = shrinkHorizontally(tween(220)) + fadeOut(tween(220))
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        // 当前站点分流：走代理 / 直连 / 屏蔽
+                        if (!isHome && routingHost != null) {
+                            Box {
+                                IconButton(onClick = { routingMenuOpen = true }) {
+                                    Icon(
+                                        painterResource(R.drawable.ic_routing),
+                                        "站点分流",
+                                        tint = when (routingRule?.action) {
+                                            SiteAction.PROXY -> MaterialTheme.colorScheme.primary
+                                            SiteAction.DIRECT -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            SiteAction.BLOCK -> MaterialTheme.colorScheme.error
+                                            null -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = routingMenuOpen,
+                                    onDismissRequest = { routingMenuOpen = false }
+                                ) {
+                                    val host = routingHost.orEmpty()
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (routingGroup != null) "走代理（$routingGroup）"
+                                                else "走代理（无可用策略组）"
+                                            )
+                                        },
+                                        onClick = {
+                                            routingMenuOpen = false
+                                            scope.launch {
+                                                val msg = ProxyManager.applySiteRule(host, SiteAction.PROXY)
+                                                routingVersion++
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("直连") },
+                                        onClick = {
+                                            routingMenuOpen = false
+                                            scope.launch {
+                                                val msg = ProxyManager.applySiteRule(host, SiteAction.DIRECT)
+                                                routingVersion++
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("屏蔽") },
+                                        onClick = {
+                                            routingMenuOpen = false
+                                            scope.launch {
+                                                val msg = ProxyManager.applySiteRule(host, SiteAction.BLOCK)
+                                                routingVersion++
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    )
+                                    if (routingRule != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("清除本站规则") },
+                                            onClick = {
+                                                routingMenuOpen = false
+                                                scope.launch {
+                                                    val msg = ProxyManager.clearSiteRule(host)
+                                                    routingVersion++
+                                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         IconButton(onClick = { findVisible = true }) {
                             Icon(Icons.Default.Search, "页内查找")
                         }

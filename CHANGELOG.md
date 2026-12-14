@@ -17,6 +17,24 @@ installed apps can always upgrade; only `versionName` / tags were reorganized.
 1.7.0→1.14.0. GitHub releases were retagged accordingly (v1.13.0 / v1.13.1 /
 v1.13.2 / v1.14.0); older history never had published releases.
 
+## [2.0.0-alpha.1] — versionCode 20001
+
+### Added
+- One-tap site routing (first 2.0 alpha, `dev/2.0`):
+  - address-bar routing icon for the current host: proxy / direct / block / clear;
+  - independent, encrypted rule store (max 500, one rule per host);
+  - default policy group (user-specified, else first `Selector` group);
+  - rules injected on top of the `rules:` block and re-injected on every
+    runtime-config write, so subscription updates do not drop them;
+  - target group validated against the new config's `proxy-groups` (missing group
+    => rule skipped, config still loads);
+  - hot reload while the core runs, applied on next start otherwise.
+- Toolbox → More → 站点分流 management page (default group, rules, clear-all).
+
+### Notes
+- First 2.0 alpha on the `dev/2.0` branch; 1.x data/config format untouched.
+- Bottom address bar, containers, userscripts and cloud backup are not included.
+
 ## [1.17.0] — versionCode 30
 
 ### Added

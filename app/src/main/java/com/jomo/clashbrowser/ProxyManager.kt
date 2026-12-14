@@ -192,10 +192,15 @@ object ProxyManager {
                 if (plain.length > 10) runCatching { configFile.writeText(plain) }
             }
         }
-        // 本次会话随机 secret 写入运行配置，并同步加密主副本
+        // 本次会话随机 secret 写入运行配置，并同步加密主副本；
+        // 站点分流规则在这里统一置顶注入（SiteRoutingStore 必须先初始化）。
         apiSecret = newSecret()
-        runCatching { configFile.writeText(ensureBasics(configFile.readText())) }
-        runCatching { master.writeText(SecretStore.encrypt(configFile.readText())) }
+        SiteRoutingStore.init(appContext)
+        runCatching {
+            val patched = buildRuntimeConfig(configFile.readText())
+            configFile.writeText(patched)
+            master.writeText(SecretStore.encrypt(patched))
+        }
         // 恢复上次进程留下的退出码/失败原因：冷启动后也能给出精确错误（而不是笼统的"未运行"）
         runCatching {
             val exit = prefs().getInt(KEY_LAST_EXIT_CODE, Int.MIN_VALUE)
@@ -511,8 +516,8 @@ object ProxyManager {
                 }
                 else -> appContext.assets.open("default_config.yaml").use { it.copyTo(configFile.outputStream()) }
             }
-            configFile.writeText(ensureBasics(configFile.readText()))
-            master.writeText(SecretStore.encrypt(configFile.readText()))
+            val patched = buildRuntimeConfig(configFile.readText())
+            writeRuntimeConfigFile(patched)?.let { throw it }
             appendLog("[ProxyManager] 运行配置缺失，已从 $source 恢复")
             CoreEventLog.append(appContext, "runtime-config-restored source=$source")
         }.onFailure {
@@ -671,18 +676,9 @@ object ProxyManager {
         restartIfStopped: Boolean = true
     ): String? = withContext(Dispatchers.IO) {
         validateYaml(text)?.let { return@withContext it }
-        val patched = ensureBasics(text)
-        // 原子写入：先写临时文件，备份旧配置，再改名覆盖，避免写入中断导致配置损坏
-        runCatching {
-            val tmp = File(coreDir, "config.yaml.tmp")
-            tmp.writeText(patched)
-            if (configFile.exists() && configFile.length() > 10) {
-                configFile.copyTo(File(coreDir, "config.yaml.bak"), overwrite = true)
-            }
-            if (!tmp.renameTo(configFile)) configFile.writeText(patched)
-        }.onFailure { return@withContext "写入配置失败: ${it.message}" }
-        // 静置加密主副本同步更新（运行目录明文仅供内核读取）
-        runCatching { File(appContext.filesDir, "config.enc").writeText(SecretStore.encrypt(patched)) }
+        // 基础归一化 + 站点分流规则置顶注入（订阅更新/切换档案/编辑器保存都走这里）
+        val patched = buildRuntimeConfig(text)
+        writeRuntimeConfigFile(patched)?.let { return@withContext "写入配置失败: ${it.message}" }
         val ok = when {
             _state.value == CoreState.RUNNING -> reloadConfig()
             restartIfStopped -> start()
@@ -690,6 +686,78 @@ object ProxyManager {
         }
         if (ok && _state.value == CoreState.RUNNING) setMode(preferredMode())
         if (ok) null else "配置已保存，但内核重载失败: ${lastError ?: "请查看内核日志"}"
+    }
+
+    /**
+     * 统一构造运行配置：基础端口/secret 归一化 + 站点分流规则置顶注入。
+     * 所有写运行配置的路径（初始化、运行期自愈、订阅/档案/编辑器保存）都必须经过这里，
+     * 保证"更新订阅后自定义分流规则仍然生效"。
+     */
+    private fun buildRuntimeConfig(raw: String): String {
+        val withBasics = ensureBasics(raw)
+        val result = SiteRoutingRules.inject(withBasics, SiteRoutingStore.rules(), SiteRoutingStore.defaultGroup())
+        if (!result.supported) {
+            appendLog("[ProxyManager] 站点分流规则未注入：当前配置的 rules 不是块状列表")
+        } else if (result.applied > 0 || result.skipped > 0) {
+            appendLog(
+                "[ProxyManager] 站点分流：已置顶 ${result.applied} 条，跳过 ${result.skipped} 条" +
+                    "（组: ${result.group ?: "无"}）"
+            )
+        }
+        return result.text
+    }
+
+    /** 原子写入运行配置并同步加密主副本；返回异常（成功为 null）。 */
+    private fun writeRuntimeConfigFile(patched: String): Throwable? = runCatching {
+        val tmp = File(coreDir, "config.yaml.tmp")
+        tmp.writeText(patched)
+        if (configFile.exists() && configFile.length() > 10) {
+            configFile.copyTo(File(coreDir, "config.yaml.bak"), overwrite = true)
+        }
+        if (!tmp.renameTo(configFile)) configFile.writeText(patched)
+        File(appContext.filesDir, "config.enc").writeText(SecretStore.encrypt(patched))
+    }.exceptionOrNull()
+
+    /** 重新应用站点分流规则（写盘；内核运行中则热重载）。返回错误信息，成功为 null。 */
+    suspend fun applySiteRules(): String? = withContext(Dispatchers.IO) {
+        val error = runCatching {
+            writeRuntimeConfigFile(buildRuntimeConfig(configFile.readText()))
+        }.getOrElse { return@withContext "应用分流规则失败: ${it.message}" }
+        if (error != null) return@withContext "写入配置失败: ${error.message}"
+        if (_state.value == CoreState.RUNNING && !reloadConfig()) {
+            return@withContext "分流规则已保存，但内核热重载失败: ${lastError ?: "请查看内核日志"}"
+        }
+        null
+    }
+
+    /** 设置当前站点的分流动作并立即生效；返回面向用户的提示文案。 */
+    suspend fun applySiteRule(host: String, action: SiteAction): String = withContext(Dispatchers.IO) {
+        val normalized = SiteRoutingRules.normalizeHost(host) ?: return@withContext "无法识别当前站点域名"
+        if (!SiteRoutingStore.setRule(normalized, action)) {
+            return@withContext if (SiteRoutingStore.rules().size >= SiteRoutingStore.MAX_RULES) {
+                "规则数量已达上限（${SiteRoutingStore.MAX_RULES} 条），请先删除旧规则"
+            } else {
+                "无法保存该站点的分流规则"
+            }
+        }
+        val error = applySiteRules()
+        if (error != null) return@withContext error
+        val groups = SiteRoutingRules.parseGroups(currentConfigText())
+        val group = SiteRoutingRules.resolveGroup(groups, SiteRoutingStore.defaultGroup())
+        when (action) {
+            SiteAction.PROXY ->
+                if (group == null) "已设置为走代理，但当前配置没有可用的 Selector 组，规则暂不生效"
+                else "已设置为走代理（组：$group）"
+            SiteAction.DIRECT -> "已设置为直连"
+            SiteAction.BLOCK -> "已设置为屏蔽"
+        }
+    }
+
+    /** 清除当前站点的分流规则；返回面向用户的提示文案。 */
+    suspend fun clearSiteRule(host: String): String = withContext(Dispatchers.IO) {
+        val normalized = SiteRoutingRules.normalizeHost(host) ?: return@withContext "无法识别当前站点域名"
+        SiteRoutingStore.removeRule(normalized)
+        applySiteRules() ?: "已清除该站点的分流规则"
     }
 
     /** 拉取订阅 -> 校验 -> 保存 -> 热重载。返回 null 表示成功。 */

@@ -315,6 +315,12 @@ fun ToolboxSheet(
                     title = "资源嗅探",
                     desc = "当前标签的媒体/流地址：复制、下载、打开"
                 ) { page = "sniffer" }
+                Spacer(Modifier.height(4.dp))
+                ToolboxRow(
+                    icon = painterResource(R.drawable.ic_routing),
+                    title = "站点分流",
+                    desc = "默认策略组与站点规则的增删管理"
+                ) { page = "routing" }
             }
 
             "geo" -> {
@@ -379,6 +385,141 @@ fun ToolboxSheet(
                         },
                         dismissButton = {
                             TextButton(onClick = { geoClear = false }) { Text("取消") }
+                        }
+                    )
+                }
+            }
+
+            "routing" -> {
+                SheetHeader("站点分流") { page = "more" }
+                Spacer(Modifier.height(8.dp))
+                val routingScope = rememberCoroutineScope()
+                var routingTick by remember { mutableIntStateOf(0) }
+                var routingClear by remember { mutableStateOf(false) }
+                val routingGroups = remember(routingTick) {
+                    SiteRoutingRules.parseGroups(ProxyManager.currentConfigText())
+                }
+                val routingSelectors = remember(routingGroups) {
+                    routingGroups.filter { group ->
+                        group.type.contains("select", ignoreCase = true) &&
+                            group.name.uppercase() !in setOf("DIRECT", "REJECT", "GLOBAL", "PASS")
+                    }
+                }
+                val routingDefault = remember(routingTick) { SiteRoutingStore.defaultGroup() }
+                val routingRules = remember(routingTick) { SiteRoutingStore.rules() }
+                val routingGroup = remember(routingGroups, routingDefault) {
+                    SiteRoutingRules.resolveGroup(routingGroups, routingDefault)
+                }
+
+                Text("默认分流组", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    "「走代理」规则指向这个策略组；未指定时自动取配置里第一个 Selector 组",
+                    fontSize = 11.sp,
+                    color = Color.Gray
+                )
+                Spacer(Modifier.height(6.dp))
+                UaOption(
+                    title = "自动",
+                    desc = if (routingGroup != null) "当前使用：$routingGroup" else "配置里没有可用的 Selector 组",
+                    selected = routingDefault.isBlank()
+                ) {
+                    SiteRoutingStore.setDefaultGroup("")
+                    routingTick++
+                }
+                routingSelectors.take(20).forEach { group ->
+                    Spacer(Modifier.height(8.dp))
+                    UaOption(
+                        title = group.name,
+                        desc = group.type,
+                        selected = routingDefault == group.name
+                    ) {
+                        SiteRoutingStore.setDefaultGroup(group.name)
+                        routingTick++
+                    }
+                }
+                if (routingSelectors.isEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "当前配置没有可用的 Selector 组，请先导入订阅。",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    "站点规则（${routingRules.size}/${SiteRoutingStore.MAX_RULES}）",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    "规则会置顶注入运行配置；更新订阅/切换档案后自动重新生效",
+                    fontSize = 11.sp,
+                    color = Color.Gray
+                )
+                Spacer(Modifier.height(4.dp))
+                if (routingRules.isEmpty()) {
+                    Text(
+                        "还没有站点规则：打开网页后点地址栏的分流图标即可设置。",
+                        fontSize = 12.sp,
+                        color = Color.Gray
+                    )
+                }
+                if (routingRules.any { it.action == SiteAction.PROXY } && routingGroup == null) {
+                    Text(
+                        "当前配置没有可用策略组，走代理规则暂不生效",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                routingRules.take(100).forEach { rule ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(rule.host, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                when (rule.action) {
+                                    SiteAction.PROXY ->
+                                        if (routingGroup != null) "走代理（$routingGroup）" else "走代理"
+                                    SiteAction.DIRECT -> "直连"
+                                    SiteAction.BLOCK -> "屏蔽"
+                                },
+                                fontSize = 11.sp,
+                                color = Color.Gray
+                            )
+                        }
+                        IconButton(onClick = {
+                            routingScope.launch {
+                                val msg = ProxyManager.clearSiteRule(rule.host)
+                                routingTick++
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        }) { Icon(Icons.Default.Delete, "删除规则") }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                TextButton(onClick = { routingClear = true }) { Text("清空全部规则") }
+                if (routingClear) {
+                    AlertDialog(
+                        onDismissRequest = { routingClear = false },
+                        title = { Text("清空站点分流规则") },
+                        text = { Text("将删除全部 ${routingRules.size} 条规则并恢复订阅原有分流，确定？") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                routingClear = false
+                                SiteRoutingStore.clear()
+                                routingTick++
+                                routingScope.launch {
+                                    val error = ProxyManager.applySiteRules()
+                                    if (error != null) {
+                                        Toast.makeText(context, error, Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }) { Text("清空") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { routingClear = false }) { Text("取消") }
                         }
                     )
                 }
@@ -1051,7 +1192,7 @@ fun ToolboxSheet(
                     Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())
                 ) {
                     Text("ClashBrowser", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    Text("v1.17.0 · 轻量无广告代理浏览器", fontSize = 12.sp, color = Color.Gray)
+                    Text("v2.0.0-alpha.1（开发预览）· 轻量无广告代理浏览器", fontSize = 12.sp, color = Color.Gray)
                     Text("Made by Morin with Qwen.", fontSize = 11.sp, color = Color.Gray)
                     Spacer(Modifier.height(16.dp))
 
@@ -1074,7 +1215,15 @@ fun ToolboxSheet(
                     )
                     Spacer(Modifier.height(6.dp))
                     ChangelogBlock(
-                        "v1.17.0（当前）",
+                        "v2.0.0-alpha.1（当前）",
+                        "新增一键站点分流：地址栏分流图标可对当前域名设置「走代理 / 直连 / 屏蔽」，随时清除；" +
+                            "「更多 → 站点分流」可指定默认策略组、查看与删除规则（上限 500 条）；" +
+                            "规则独立加密存储，并自动置顶注入运行配置，更新订阅/切换档案后依然生效；" +
+                            "内核运行中修改即时热重载，未运行则下次启动生效。"
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    ChangelogBlock(
+                        "v1.17.0",
                         "新增页面缩放：WebView 开启双指捏合/双击缩放（隐藏系统 +/− 浮动按钮）；" +
                             "注入脚本放宽站点 viewport 的 user-scalable=no / maximum-scale=1 限制，漫画、图片站也能放大看细节；" +
                             "长按菜单底部新增「缩小 / 重置缩放 / 放大」入口，操作后提示当前缩放百分比；" +
